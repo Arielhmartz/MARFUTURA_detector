@@ -1,0 +1,15 @@
+# Especificacion de App Platform (DigitalOcean) - sitio estatico
+# Reemplaza TU_USUARIO/TU_REPO por tu repositorio de GitHub.
+# Puedes usarlo con: doctl apps create --spec .do/app.yaml
+# (o simplemente conectar el repo desde la consola web de DigitalOcean).
+name: dashboard-marfutura
+region: nyc
+static_sites:
+  - name: dashboard
+    github:
+      repo: TU_USUARIO/TU_REPO
+      branch: main
+      deploy_on_push: true
+    source_dir: /
+    index_document: index.html
+    error_document: index.html
