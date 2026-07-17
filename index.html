@@ -73,6 +73,13 @@
                   margin-bottom:20px; }
   .gallery-header { display:flex; align-items:center; margin-bottom:16px; }
   .gallery-header h3 { font-size:15px; color:#1f2d3d; }
+  .gallery-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:16px; margin-bottom:16px;
+                      padding:10px 14px; background:#f7fbff; border:1px solid #e0e8f0; border-radius:6px; }
+  .gallery-sort-label { font-size:13px; color:#6b7c93; display:flex; align-items:center; gap:6px; }
+  .gallery-sort-label select { padding:4px 8px; border:1px solid #cfe0f0; border-radius:5px; font-size:13px; }
+  .gallery-dep-filters { display:flex; flex-wrap:wrap; gap:12px; }
+  .chk-inline { display:flex; align-items:center; gap:5px; font-size:13px; color:#1f2d3d; cursor:pointer; }
+  .chk-inline input { width:14px; height:14px; cursor:pointer; accent-color:#2E75B6; }
   .dep-group { margin-bottom:20px; }
   .dep-label { display:inline-block; color:#fff; font-size:13px; font-weight:700;
                padding:4px 14px; border-radius:4px; margin-bottom:10px; }
@@ -160,40 +167,70 @@ const errorBarsPlugin = {
 };
 Chart.register(errorBarsPlugin);
 
-// Plugin para marcar con una linea vertical punteada un salto grande de fechas en el eje X
-// (ej. entre la temporada 2025 y la revision manual 2026 de Zapallar), en vez de rellenar
-// con dias vacios el hueco entre ambas rachas.
-const segmentBreakPlugin = {
-  id:'segmentBreak',
-  afterDatasetsDraw(chart){
-    const opt = chart.options.plugins && chart.options.plugins.segmentBreak;
-    const breaks = opt && opt.indices;
-    if(!breaks || !breaks.length) return;
-    const meta=chart.getDatasetMeta(0), x=chart.scales.x, ctx=chart.ctx;
+// Plugin para dividir visualmente el grafico por rachas de fecha (ej. temporada 2025 vs
+// revision manual 2026 de Zapallar): banda de fondo alternada + linea solida + etiqueta de año
+// por racha, en vez de rellenar con dias vacios el hueco entre ambas.
+const yearDividerPlugin = {
+  id:'yearDivider',
+  beforeDatasetsDraw(chart){
+    const opt = chart.options.plugins && chart.options.plugins.yearDivider;
+    const segs = opt && opt.segments;
+    if(!segs || segs.length<2) return;
+    const meta=chart.getDatasetMeta(0), ctx=chart.ctx;
     const top=chart.chartArea.top, bottom=chart.chartArea.bottom;
-    ctx.save(); ctx.strokeStyle='#c0392b'; ctx.setLineDash([5,4]); ctx.lineWidth=1.5;
-    breaks.forEach(i=>{
-      if(!meta.data[i] || !meta.data[i+1]) return;
-      const xPos=(meta.data[i].x+meta.data[i+1].x)/2;
-      ctx.beginPath(); ctx.moveTo(xPos,top); ctx.lineTo(xPos,bottom); ctx.stroke();
+    const left=chart.chartArea.left, right=chart.chartArea.right;
+    const bandColors=['rgba(61,174,202,0.10)','rgba(3,8,47,0.06)']; // paleta MAR FUTURA: #3DAECA / #03082F
+    ctx.save();
+    segs.forEach((seg,i)=>{
+      const elA=meta.data[seg.startIdx], elB=meta.data[seg.endIdx];
+      if(!elA||!elB) return;
+      const prevEl=meta.data[seg.startIdx-1], nextEl=meta.data[seg.endIdx+1];
+      const xA = i===0 ? left : (prevEl ? (prevEl.x+elA.x)/2 : left);
+      const xB = i===segs.length-1 ? right : (nextEl ? (elB.x+nextEl.x)/2 : right);
+      ctx.fillStyle=bandColors[i%bandColors.length];
+      ctx.fillRect(xA, top, xB-xA, bottom-top);
+    });
+    ctx.restore();
+  },
+  afterDatasetsDraw(chart){
+    const opt = chart.options.plugins && chart.options.plugins.yearDivider;
+    const segs = opt && opt.segments;
+    if(!segs || !segs.length) return;
+    const meta=chart.getDatasetMeta(0), ctx=chart.ctx;
+    const top=chart.chartArea.top, bottom=chart.chartArea.bottom;
+    ctx.save();
+    if(segs.length>1){
+      ctx.strokeStyle='#03082F'; ctx.lineWidth=1.5; ctx.setLineDash([]);
+      for(let i=0;i<segs.length-1;i++){
+        const a=meta.data[segs[i].endIdx], b=meta.data[segs[i+1].startIdx];
+        if(!a||!b) continue;
+        const xPos=(a.x+b.x)/2;
+        ctx.beginPath(); ctx.moveTo(xPos,top); ctx.lineTo(xPos,bottom); ctx.stroke();
+      }
+    }
+    ctx.fillStyle='#03082F'; ctx.font='bold 12px Segoe UI, Arial, sans-serif'; ctx.textAlign='center';
+    segs.forEach(seg=>{
+      const elA=meta.data[seg.startIdx], elB=meta.data[seg.endIdx];
+      if(!elA||!elB) return;
+      ctx.fillText(seg.year, (elA.x+elB.x)/2, top+14);
     });
     ctx.restore();
   }
 };
-Chart.register(segmentBreakPlugin);
+Chart.register(yearDividerPlugin);
 
-// Plugin para dibujar el rango min-max sobre cada barra/punto (graficos ambientales)
-const minMaxPlugin = {
-  id:'minMaxBars',
+// Plugin para dibujar la barra de error (+-1 desviacion estandar) sobre cada punto (graficos ambientales)
+const stdDevPlugin = {
+  id:'stdDevBars',
   afterDatasetsDraw(chart){
     const ds=chart.data.datasets[0];
-    if(!ds || !ds.mins || !ds.maxs) return;
+    if(!ds || !ds.lo || !ds.hi) return;
     const meta=chart.getDatasetMeta(0), y=chart.scales.y, ctx=chart.ctx;
     ctx.save(); ctx.strokeStyle='#1f2d3d'; ctx.lineWidth=1.1;
     meta.data.forEach((el,i)=>{
-      const mn=ds.mins[i], mx=ds.maxs[i]; if(mn==null||mx==null) return;
+      const lo=ds.lo[i], hi=ds.hi[i]; if(lo==null||hi==null) return;
       const xC=el.x;
-      const yTop=y.getPixelForValue(mx), yBot=y.getPixelForValue(mn);
+      const yTop=y.getPixelForValue(hi), yBot=y.getPixelForValue(lo);
       ctx.beginPath();
       ctx.moveTo(xC,yTop); ctx.lineTo(xC,yBot);
       ctx.moveTo(xC-4,yTop); ctx.lineTo(xC+4,yTop);
@@ -203,7 +240,7 @@ const minMaxPlugin = {
     ctx.restore();
   }
 };
-Chart.register(minMaxPlugin);
+Chart.register(stdDevPlugin);
 
 function buildBoatPanel(site){
   const cfg = DATA[site];
@@ -222,7 +259,7 @@ function buildBoatPanel(site){
   // Calendario por rachas: rellena dias sin deteccion solo dentro de cada racha continua
   // (gap <= 5 dias entre fechas con datos). Si hay un salto grande entre rachas (ej. temporada
   // 2025 vs revision manual 2026 de Zapallar) no se listan los dias vacios intermedios; el salto
-  // se marca con una linea vertical en el grafico (ver segmentBreakPlugin).
+  // se marca visualmente con una banda + linea + etiqueta de año por racha (ver yearDividerPlugin).
   const allDates = [...new Set(cfg.records.map(r=>r.date))].sort();
   const GAP_THRESHOLD_DAYS = 5;
   const dateSegments = [];
@@ -234,12 +271,13 @@ function buildBoatPanel(site){
   }
   dateSegments.push(curSeg);
   const siteDates = [];
-  const dateBreaks = [];
-  dateSegments.forEach((seg,si)=>{
+  const dateSegmentsInfo = [];
+  dateSegments.forEach(seg=>{
+    const startIdx = siteDates.length;
     let t=Date.parse(seg[0]+'T00:00:00Z');
     const end=Date.parse(seg[seg.length-1]+'T00:00:00Z');
     for(; t<=end; t+=86400000){ siteDates.push(new Date(t).toISOString().slice(0,10)); }
-    if(si<dateSegments.length-1) dateBreaks.push(siteDates.length-1);
+    dateSegmentsInfo.push({startIdx, endIdx: siteDates.length-1, year: seg[0].slice(0,4)});
   });
   const panel = document.getElementById('boat-'+site);
 
@@ -266,23 +304,25 @@ function buildBoatPanel(site){
       '<button class="btn-reset" id="'+site+'-reset">Restablecer filtros</button>'+
     '</div><div class="content">'+
       '<div class="kpis" id="'+site+'-kpis"></div>'+
-      '<div class="chart-card"><h3>Detecciones por fecha (promedio por deployment &plusmn; error estandar)</h3>'+
-        '<div class="sub">Barra = promedio de detecciones entre los deployments que detectaron ese dia. La barra de error muestra el error estandar (SEM) entre esos deployments. Haz clic en una barra para ver los espectrogramas de esa fecha.</div>'+
+      '<div class="chart-card"><h3>Detecciones por fecha (promedio por deployment &plusmn; desviacion estandar)</h3>'+
+        '<div class="sub">Barra = promedio de detecciones entre los deployments que detectaron ese dia. La barra de error muestra la desviacion estandar (DE) entre esos deployments. Haz clic en una barra para ver los espectrogramas de esa fecha.</div>'+
         '<div class="chart-wrap tall"><canvas id="'+site+'-byDate"></canvas></div></div>'+
       '<div class="spec-gallery" id="'+site+'-galleryDate" style="display:none">'+
         '<div class="gallery-header" id="'+site+'-galleryDate-header"></div>'+
+        '<div class="gallery-toolbar" id="'+site+'-galleryDate-toolbar"></div>'+
         '<div id="'+site+'-galleryDate-content"></div>'+
       '</div>'+
-      '<div class="chart-card"><h3>Detecciones por hora del dia (promedio por deployment &plusmn; error estandar, hora local)</h3>'+
-        '<div class="sub">Cada punto = promedio de detecciones entre los deployments que detectaron en esa hora. La barra de error muestra el error estandar (SEM) entre esos deployments. Haz clic en un punto para ver los espectrogramas de esa hora.</div>'+
+      '<div class="chart-card"><h3>Detecciones por hora del dia (promedio por deployment &plusmn; desviacion estandar, hora local)</h3>'+
+        '<div class="sub">Cada punto = promedio de detecciones entre los deployments que detectaron en esa hora. La barra de error muestra la desviacion estandar (DE) entre esos deployments. Haz clic en un punto para ver los espectrogramas de esa hora.</div>'+
         '<div class="chart-wrap"><canvas id="'+site+'-byHour"></canvas></div></div>'+
       '<div class="spec-gallery" id="'+site+'-galleryHour" style="display:none">'+
         '<div class="gallery-header" id="'+site+'-galleryHour-header"></div>'+
+        '<div class="gallery-toolbar" id="'+site+'-galleryHour-toolbar"></div>'+
         '<div id="'+site+'-galleryHour-content"></div>'+
       '</div>'+
     '</div></div>';
 
-  const state={charts:{}};
+  const state={charts:{},gallery:{}};
 
   function F(){
     const h0=+document.getElementById(site+'-h0').value, h1=+document.getElementById(site+'-h1').value;
@@ -304,97 +344,117 @@ function buildBoatPanel(site){
       '<div class="kpi"><div class="v">'+nDays+'</div><div class="l">Dias con deteccion</div></div>'+
       '<div class="kpi"><div class="v">'+(nDays?(rs.length/nDays).toFixed(1):'0')+'</div><div class="l">Detecciones / dia</div></div>';
 
-    // Por fecha: promedio de detecciones por deployment activo + error estandar (SEM)
+    // Por fecha: promedio de detecciones por deployment activo + desviacion estandar (DE)
     // Usa el calendario completo del sitio -> los dias sin deteccion aparecen como 0
     const dates=siteDates;
     // conteo por [deployment][fecha]
     const cnt={}; deps.forEach(d=>cnt[d]={});
     rs.forEach(r=>{ cnt[r.dep][r.date]=(cnt[r.dep][r.date]||0)+1; });
-    const means=[], errs=[], ns=[];
+    const means=[], errs=[], ns=[], totals=[];
     dates.forEach(dt=>{
       // Solo deployments que detectaron ese dia (>0). Los dias sin deteccion quedan en 0.
       const vals=deps.map(d=>cnt[d][dt]||0).filter(c=>c>0);
       const n=vals.length;
       const mean=n ? vals.reduce((a,b)=>a+b,0)/n : 0;
       const variance=n>1 ? vals.reduce((a,b)=>a+(b-mean)*(b-mean),0)/(n-1) : 0;
-      const sem=n>1 ? Math.sqrt(variance)/Math.sqrt(n) : 0;
-      means.push(+mean.toFixed(3)); errs.push(+sem.toFixed(3)); ns.push(n);
+      const std=Math.sqrt(variance);
+      means.push(+mean.toFixed(3)); errs.push(+std.toFixed(3)); ns.push(n);
+      totals.push(vals.reduce((a,b)=>a+b,0)); // total de detecciones ese dia (ya filtrado por probabilidad via rs)
     });
-    barErr(site+'-byDate','byDate',dates,means,errs,ns,rs,dateBreaks);
+    barErr(site+'-byDate','byDate',dates,means,errs,ns,rs,dateSegmentsInfo,totals);
 
-    // Por hora del dia: promedio de detecciones por deployment + error estandar (SEM)
+    // Por hora del dia: promedio de detecciones por deployment + desviacion estandar (DE)
     const hLabels=[...Array(24).keys()].map(h=>String(h).padStart(2,'0')+':00');
     // conteo por [deployment][hora] (cada deployment graba las 24h durante su periodo activo)
     const hcnt={}; deps.forEach(d=>hcnt[d]=Array(24).fill(0));
     rs.forEach(r=>{ hcnt[r.dep][r.hour]++; });
-    const hMeans=[], hErrs=[], hNs=[];
+    const hMeans=[], hErrs=[], hNs=[], hTotals=[];
     for(let h=0; h<24; h++){
       // Solo deployments que detectaron en esa hora (>0)
       const vals=deps.map(d=>hcnt[d][h]).filter(c=>c>0);
       const n=vals.length;
       const mean=n ? vals.reduce((a,b)=>a+b,0)/n : 0;
       const variance=n>1 ? vals.reduce((a,b)=>a+(b-mean)*(b-mean),0)/(n-1) : 0;
-      const sem=n>1 ? Math.sqrt(variance)/Math.sqrt(n) : 0;
-      hMeans.push(+mean.toFixed(3)); hErrs.push(+sem.toFixed(3)); hNs.push(n);
+      const std=Math.sqrt(variance);
+      hMeans.push(+mean.toFixed(3)); hErrs.push(+std.toFixed(3)); hNs.push(n);
+      hTotals.push(vals.reduce((a,b)=>a+b,0)); // total de detecciones en esa hora (ya filtrado por probabilidad via rs)
     }
-    lineErrHour(site+'-byHour','byHour',hLabels,hMeans,hErrs,hNs,rs);
+    lineErrHour(site+'-byHour','byHour',hLabels,hMeans,hErrs,hNs,rs,hTotals);
 
     // Ocultar galerias al cambiar filtros
     document.getElementById(site+'-galleryDate').style.display='none';
     document.getElementById(site+'-galleryHour').style.display='none';
   }
-  function barErr(id,key,labels,means,errs,ns,rs,breaks){
+  function barErr(id,key,labels,means,errs,ns,rs,segments,totals){
     const ctx=document.getElementById(id);
     if(state.charts[key])state.charts[key].destroy();
     const top=Math.max(0,...means.map((m,i)=>m+(errs[i]||0)));
     const yMax=top>0 ? Math.ceil(top*1.12) : undefined; // margen para que no se corte la barra de error
     state.charts[key]=new Chart(ctx,{type:'bar',
-      data:{labels,datasets:[{data:means,errors:errs,ns:ns,
+      data:{labels,datasets:[{data:means,errors:errs,ns:ns,totals:totals,
             backgroundColor:'#2E75B6',borderRadius:3,maxBarThickness:34}]},
       options:{responsive:true,maintainAspectRatio:false,
         onClick:(evt,els)=>{ if(els&&els.length) showGalleryDate(labels[els[0].index], rs); },
-        plugins:{legend:{display:false},segmentBreak:{indices:breaks||[]},
-          tooltip:{callbacks:{label:c=>{
+        plugins:{legend:{display:false},yearDivider:{segments:segments||[]},
+          tooltip:{callbacks:{
+            beforeBody:items=>{
+              if(!items.length) return '';
+              const i=items[0].dataIndex, t=items[0].dataset.totals[i];
+              return 'Total de detecciones: '+t;
+            },
+            label:c=>{
             const e=c.dataset.errors[c.dataIndex], n=c.dataset.ns[c.dataIndex];
             return 'Promedio: '+c.parsed.y.toFixed(2)+' ± '+e.toFixed(2)+' ('+n+' deploy. con deteccion)';
           }}}},
         scales:{x:{ticks:{maxRotation:90,minRotation:45,autoSkip:true,maxTicksLimit:18,font:{size:10}},
                    grid:{display:false}},
                 y:{beginAtZero:true,suggestedMax:yMax,ticks:{precision:0},grid:{color:'#eef2f6'},
-                   title:{display:true,text:'N° de detecciones'}}}}});
+                   title:{display:true,text:'Promedio de detecciones'}}}}});
   }
-  function lineErrHour(id,key,labels,means,errs,ns,rs){
+  function lineErrHour(id,key,labels,means,errs,ns,rs,totals){
     const ctx=document.getElementById(id);
     if(state.charts[key])state.charts[key].destroy();
     state.currentRows=rs;
     const top=Math.max(0,...means.map((m,i)=>m+(errs[i]||0)));
     const yMax=top>0 ? Math.ceil(top*1.12) : undefined; // margen para que no se corte la barra de error
     state.charts[key]=new Chart(ctx,{type:'line',
-      data:{labels,datasets:[{label:'Promedio por deployment',data:means,errors:errs,ns:ns,
+      data:{labels,datasets:[{label:'Promedio por deployment',data:means,errors:errs,ns:ns,totals:totals,
             borderColor:'#70AD47',backgroundColor:'#70AD47',
             tension:.3,pointRadius:3,pointHoverRadius:5,borderWidth:2,fill:false}]},
       options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
         cursor:'pointer',
         onClick:(evt,els)=>{ if(els&&els.length) showGalleryHour(els[0].index, rs); },
         plugins:{legend:{display:false},
-          tooltip:{callbacks:{label:c=>{
+          tooltip:{callbacks:{
+            beforeBody:items=>{
+              if(!items.length) return '';
+              const i=items[0].dataIndex, t=items[0].dataset.totals[i];
+              return 'Total de detecciones: '+t;
+            },
+            label:c=>{
             const e=c.dataset.errors[c.dataIndex], n=c.dataset.ns[c.dataIndex];
             return 'Promedio: '+c.parsed.y.toFixed(2)+' ± '+e.toFixed(2)+' ('+n+' deploy. con deteccion)';
           }}}},
         scales:{x:{ticks:{maxRotation:0,font:{size:10}},grid:{display:false}},
                 y:{beginAtZero:true,suggestedMax:yMax,ticks:{precision:0},grid:{color:'#eef2f6'},
-                   title:{display:true,text:'N° de detecciones'}}}}});
+                   title:{display:true,text:'Promedio de detecciones'}}}}});
   }
-  function renderGallery(galleryKey, titulo, recs){
-    const gallery=document.getElementById(site+'-'+galleryKey);
-    const header=document.getElementById(site+'-'+galleryKey+'-header');
+  function sortGalleryRecs(recs, sortBy){
+    const arr=recs.slice();
+    if(sortBy==='prob') arr.sort((a,b)=>(b.prob==null?-Infinity:b.prob)-(a.prob==null?-Infinity:a.prob));
+    else if(sortBy==='dep') arr.sort((a,b)=> a.dep.localeCompare(b.dep) || a.dt.localeCompare(b.dt));
+    else arr.sort((a,b)=>a.dt.localeCompare(b.dt)); // 'dt' = cronologico (hora para galleryDate, fecha para galleryHour)
+    return arr;
+  }
+  function renderGalleryGrid(galleryKey){
+    const st=state.gallery[galleryKey];
     const content=document.getElementById(site+'-'+galleryKey+'-content');
-    if(!recs.length){ gallery.style.display='none'; return; }
-    const ordered=recs.slice().sort((a,b)=>a.dt.localeCompare(b.dt));
-    header.innerHTML='<h3>'+titulo+
-      ' <span style="font-weight:400;color:#6b7c93">('+recs.length+' detecciones)</span></h3>'+
-      '<button onclick="document.getElementById(\''+site+'-'+galleryKey+'\').style.display=\'none\'" '+
-        'style="padding:4px 12px;border:1px solid #cfe0f0;background:#eef4fa;border-radius:5px;cursor:pointer;font-size:12px;margin-left:12px">Cerrar</button>';
+    const filtered=st.recs.filter(r=>st.activeDeps.has(r.dep));
+    const ordered=sortGalleryRecs(filtered, st.sort);
+    if(!ordered.length){
+      content.innerHTML='<div style="padding:20px;color:#8a99ab;font-size:13px">Sin resultados con los filtros seleccionados.</div>';
+      return;
+    }
     let html='<div class="spec-grid">';
     ordered.forEach(r=>{
       const dt=new Date(r.dt).toLocaleString('es-CL');
@@ -408,24 +468,80 @@ function buildBoatPanel(site){
     });
     html+='</div>';
     content.innerHTML=html;
+  }
+  function renderGallery(galleryKey, titulo, recs, sortOptions, defaultSort){
+    const gallery=document.getElementById(site+'-'+galleryKey);
+    const header=document.getElementById(site+'-'+galleryKey+'-header');
+    const toolbar=document.getElementById(site+'-'+galleryKey+'-toolbar');
+    if(!recs.length){ gallery.style.display='none'; return; }
+
+    const galDeps=[...new Set(recs.map(r=>r.dep))].sort();
+    state.gallery[galleryKey]={recs, sort:defaultSort, activeDeps:new Set(galDeps)};
+
+    header.innerHTML='<h3>'+titulo+
+      ' <span style="font-weight:400;color:#6b7c93">('+recs.length+' detecciones)</span></h3>'+
+      '<button onclick="document.getElementById(\''+site+'-'+galleryKey+'\').style.display=\'none\'" '+
+        'style="padding:4px 12px;border:1px solid #cfe0f0;background:#eef4fa;border-radius:5px;cursor:pointer;font-size:12px;margin-left:12px">Cerrar</button>';
+
+    let tbHtml='<label class="gallery-sort-label">Ordenar por: <select id="'+site+'-'+galleryKey+'-sort">';
+    sortOptions.forEach(([val,lbl])=>{
+      tbHtml+='<option value="'+val+'"'+(val===defaultSort?' selected':'')+'>'+lbl+'</option>';
+    });
+    tbHtml+='</select></label><div class="gallery-dep-filters">';
+    galDeps.forEach(d=>{
+      tbHtml+='<label class="chk-inline"><input type="checkbox" checked data-dep="'+d+'"> '+d+'</label>';
+    });
+    tbHtml+='</div>';
+    toolbar.innerHTML=tbHtml;
+
+    document.getElementById(site+'-'+galleryKey+'-sort').addEventListener('change', e=>{
+      state.gallery[galleryKey].sort=e.target.value;
+      renderGalleryGrid(galleryKey);
+    });
+    toolbar.querySelectorAll('input[type=checkbox][data-dep]').forEach(cb=>{
+      cb.addEventListener('change', ()=>{
+        const dep=cb.getAttribute('data-dep');
+        if(cb.checked) state.gallery[galleryKey].activeDeps.add(dep);
+        else state.gallery[galleryKey].activeDeps.delete(dep);
+        renderGalleryGrid(galleryKey);
+      });
+    });
+
+    renderGalleryGrid(galleryKey);
     gallery.style.display='block';
     gallery.scrollIntoView({behavior:'smooth',block:'nearest'});
   }
   function showGalleryHour(hour, rs){
     const label=String(hour).padStart(2,'0')+':00 - '+String(hour).padStart(2,'0')+':59';
     renderGallery('galleryHour','Espectrogramas de detecciones por hora del dia &middot; '+label,
-                  rs.filter(r=>r.hour===hour));
+                  rs.filter(r=>r.hour===hour),
+                  [['dt','Fecha (cronologico)'],['prob','Probabilidad'],['dep','Deployment']], 'dt');
   }
   function showGalleryDate(date, rs){
     renderGallery('galleryDate','Espectrogramas de detecciones por fecha &middot; '+date,
-                  rs.filter(r=>r.date===date));
+                  rs.filter(r=>r.date===date),
+                  [['dt','Hora (cronologico)'],['prob','Probabilidad'],['dep','Deployment']], 'dt');
   }
 
-  [['h0','h0v',v=>String(v).padStart(2,'0')+':00'],['h1','h1v',v=>String(v).padStart(2,'0')+':00'],
-   ['p0','p0v',v=>v],['p1','p1v',v=>v]].forEach(([id,vid,fmt])=>{
-    const el=document.getElementById(site+'-'+id);
-    el.addEventListener('input',()=>{document.getElementById(site+'-'+vid).textContent=fmt(el.value);update();});
-  });
+  // Los sliders Min/Max se mantienen siempre en orden (si uno cruza al otro, lo empuja),
+  // para que el rango efectivo mostrado en las etiquetas sea siempre el que realmente se filtra
+  // (antes podian cruzarse sin aviso y el filtro terminaba siendo mucho mas angosto de lo esperado).
+  const hFmt=v=>String(v).padStart(2,'0')+':00', pFmt=v=>v;
+  function pairSliders(idA,vidA,fmtA,idB,vidB,fmtB,pushHigher){
+    const elA=document.getElementById(site+'-'+idA), elB=document.getElementById(site+'-'+idB);
+    elA.addEventListener('input',()=>{
+      if(pushHigher ? (+elA.value > +elB.value) : (+elA.value < +elB.value)){
+        elB.value=elA.value;
+        document.getElementById(site+'-'+vidB).textContent=fmtB(elB.value);
+      }
+      document.getElementById(site+'-'+vidA).textContent=fmtA(elA.value);
+      update();
+    });
+  }
+  pairSliders('h0','h0v',hFmt,'h1','h1v',hFmt,true);
+  pairSliders('h1','h1v',hFmt,'h0','h0v',hFmt,false);
+  pairSliders('p0','p0v',pFmt,'p1','p1v',pFmt,true);
+  pairSliders('p1','p1v',pFmt,'p0','p0v',pFmt,false);
   document.getElementById(site+'-reset').addEventListener('click',()=>{
     document.getElementById(site+'-h0').value=0; document.getElementById(site+'-h1').value=23;
     document.getElementById(site+'-h0v').textContent='00:00'; document.getElementById(site+'-h1v').textContent='23:00';
@@ -445,22 +561,24 @@ function buildComingSoon(site){
     '<div class="text">La deteccion de embarcaciones para este sitio esta en desarrollo.</div></div>';
 }
 
-function lineMinMax(id, labels, means, mins, maxs, yLabel, color){
+function lineStdDev(id, labels, means, stds, ns, yLabel, color){
   const ctx=document.getElementById(id);
   if(envChartsRegistry[id]) envChartsRegistry[id].destroy();
-  const top=Math.max(0,...maxs), bot=Math.min(0,...mins);
+  const lo = means.map((m,i)=> stds[i]==null ? m : m-stds[i]);
+  const hi = means.map((m,i)=> stds[i]==null ? m : m+stds[i]);
+  const top=Math.max(0,...hi), bot=Math.min(0,...lo);
   const yMax = top>0 ? top*1.12 : undefined;
   const yMin = bot<0 ? bot*1.12 : 0;
   const c = color || '#70AD47';
   envChartsRegistry[id]=new Chart(ctx,{type:'line',
-    data:{labels,datasets:[{label:'Promedio',data:means,mins:mins,maxs:maxs,
+    data:{labels,datasets:[{label:'Promedio',data:means,lo:lo,hi:hi,stds:stds,ns:ns,
           borderColor:c,backgroundColor:c,
           tension:.3,pointRadius:3,pointHoverRadius:5,borderWidth:2,fill:false}]},
     options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
       plugins:{legend:{display:false},
         tooltip:{callbacks:{label:c=>{
-          const i=c.dataIndex, ds=c.dataset;
-          return 'Promedio: '+c.parsed.y.toFixed(3)+' (min '+ds.mins[i].toFixed(3)+' / max '+ds.maxs[i].toFixed(3)+')';
+          const i=c.dataIndex, ds=c.dataset, sd=ds.stds[i], n=ds.ns[i];
+          return 'Promedio: '+c.parsed.y.toFixed(3)+(sd!=null ? ' ± '+sd.toFixed(3) : '')+' (n='+n+')';
         }}}},
       scales:{x:{ticks:{maxRotation:0,font:{size:10}},grid:{display:false}},
               y:{suggestedMax:yMax,suggestedMin:yMin,grid:{color:'#eef2f6'},title:{display:true,text:yLabel}}}}});
@@ -481,10 +599,10 @@ function buildEnvPanel(site){
   let html='';
   metrics.forEach(m=>{
     html += '<div class="chart-card"><h3>'+m.label+' por fecha</h3>'+
-      '<div class="sub">Punto = promedio de las lecturas horarias de ese dia. La linea vertical marca el minimo y el maximo.</div>'+
+      '<div class="sub">Punto = promedio de las lecturas horarias de ese dia. La linea vertical marca &plusmn;1 desviacion estandar.</div>'+
       '<div class="chart-wrap tall"><canvas id="'+site+'-env-'+m.key+'-byDate"></canvas></div></div>'+
       '<div class="chart-card"><h3>'+m.label+' por hora del dia</h3>'+
-      '<div class="sub">Punto = promedio entre todos los dias para esa hora. La linea vertical marca el minimo y el maximo.</div>'+
+      '<div class="sub">Punto = promedio entre todos los dias para esa hora. La linea vertical marca &plusmn;1 desviacion estandar.</div>'+
       '<div class="chart-wrap"><canvas id="'+site+'-env-'+m.key+'-byHour"></canvas></div></div>';
   });
   container.innerHTML = html;
@@ -492,26 +610,31 @@ function buildEnvPanel(site){
   const dates=[...new Set(recs.map(r=>r.date))].sort();
   const hLabels=[...Array(24).keys()].map(h=>String(h).padStart(2,'0')+':00');
 
+  // Desviacion estandar muestral (ddof=1), misma convencion que los graficos
+  // de deteccion de embarcaciones.
   function agg(filterFn){
     const vals = recs.filter(filterFn).map(r=>r[m_key]).filter(v=>v!=null);
-    if(!vals.length) return {mean:null,min:null,max:null};
-    return {mean: vals.reduce((a,b)=>a+b,0)/vals.length, min: Math.min(...vals), max: Math.max(...vals)};
+    const n = vals.length;
+    if(!n) return {mean:null,std:null,n:0};
+    const mean = vals.reduce((a,b)=>a+b,0)/n;
+    const variance = n>1 ? vals.reduce((a,b)=>a+(b-mean)*(b-mean),0)/(n-1) : 0;
+    return {mean, std:Math.sqrt(variance), n};
   }
 
   let m_key;
   metrics.forEach(m=>{
     m_key = m.key;
     const byDate = dates.map(d=>agg(r=>r.date===d));
-    lineMinMax(site+'-env-'+m.key+'-byDate', dates,
+    lineStdDev(site+'-env-'+m.key+'-byDate', dates,
       byDate.map(v=>v.mean==null?0:+v.mean.toFixed(4)),
-      byDate.map(v=>v.min==null?0:+v.min.toFixed(4)),
-      byDate.map(v=>v.max==null?0:+v.max.toFixed(4)), m.label, '#2E75B6');
+      byDate.map(v=>v.std==null?null:+v.std.toFixed(4)),
+      byDate.map(v=>v.n), m.label, '#2E75B6');
 
     const byHour = hLabels.map((_,h)=>agg(r=>r.hour===h));
-    lineMinMax(site+'-env-'+m.key+'-byHour', hLabels,
+    lineStdDev(site+'-env-'+m.key+'-byHour', hLabels,
       byHour.map(v=>v.mean==null?0:+v.mean.toFixed(4)),
-      byHour.map(v=>v.min==null?0:+v.min.toFixed(4)),
-      byHour.map(v=>v.max==null?0:+v.max.toFixed(4)), m.label, '#70AD47');
+      byHour.map(v=>v.std==null?null:+v.std.toFixed(4)),
+      byHour.map(v=>v.n), m.label, '#70AD47');
   });
 }
 
